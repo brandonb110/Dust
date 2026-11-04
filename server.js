@@ -9,33 +9,28 @@ app.use(express.static("public"));
 function parseResultLine(line) {
   const cleaned = line.replace(/\s+/g, " ").trim();
 
-  // RANDOM.ORG common format: 1. 5. Player Name
-  let match = cleaned.match(/^(\d+)\.\s+(\d+)\.\s*(.*)$/);
-
+  // Placement followed by the original assigned spot, with or without
+  // a period after the spot: "1. 5. Player" or "1. 5 Player".
+  // Require a player name so a bare number is never mistaken for a result.
+  const match = cleaned.match(/^(\d{1,2})\.\s+(\d{1,2})(?:\.\s*|\s+)(.+)$/);
   if (match) {
-    const originalNumber = Number(match[2]);
-    const rawName = (match[3] || "").trim();
-
-    return {
-      placement: Number(match[1]),
-      spot: originalNumber,
-      originalNumber,
-      name: rawName || `#${originalNumber}`
-    };
+    const placement = Number(match[1]);
+    const spot = Number(match[2]);
+    const name = match[3].trim();
+    if (placement >= 1 && placement <= 10 && spot >= 1 && spot <= 10 && name) {
+      return { placement, spot, originalNumber: spot, name };
+    }
   }
 
-  // Fallback: 1. Player Name
-  match = cleaned.match(/^(\d+)\.\s+(.+)$/);
-
-  if (match) {
-    return {
-      placement: Number(match[1]),
-      spot: null,
-      originalNumber: null,
-      name: match[2].trim()
-    };
+  // Retain support for lists without an explicit original spot. A spot
+  // is resolved later from a known unique name, otherwise rejected.
+  const fallback = cleaned.match(/^(\d{1,2})\.\s+(.+)$/);
+  if (fallback) {
+    const placement = Number(fallback[1]);
+    if (placement >= 1 && placement <= 10) {
+      return { placement, spot: null, originalNumber: null, name: fallback[2].trim() };
+    }
   }
-
   return null;
 }
 
@@ -73,45 +68,69 @@ function parseRounds(bodyText) {
 
   for (let i = 0; i < lines.length; i++) {
     const roundMatch = lines[i].match(/Result of Round #(\d+)/i);
-
     if (!roundMatch) continue;
 
     const roundNumber = Number(roundMatch[1]);
     const entries = [];
-
     for (let j = i + 1; j < lines.length; j++) {
-      const nextRound = lines[j].match(/Result of Round #(\d+)/i);
-
-      if (nextRound) break;
-
+      if (/Result of Round #(\d+)/i.test(lines[j])) break;
       const parsed = parseResultLine(lines[j]);
-
-      if (parsed && parsed.placement >= 1 && parsed.placement <= 10) {
-        entries.push(parsed);
-      }
+      if (parsed) entries.push(parsed);
     }
+    if (entries.length) rounds.push({ round: roundNumber, entries });
+  }
 
-    if (entries.length > 0) {
-      rounds.push({
-        round: roundNumber,
-        entries
-      });
+  if (!rounds.length) {
+    throw new Error("No RANDOM.ORG rounds could be read. Check the verify link.");
+  }
 
-      // First complete round contains the original 1-10 assignments.
-      if (Object.keys(initialSpots).length === 0) {
-        entries.forEach(entry => {
-          if (entry.spot !== null && entry.spot >= 1 && entry.spot <= 10) {
-            initialSpots[entry.spot] = entry.name;
-          }
-        });
+  // Map the original 1–10 spots from the earliest complete round.
+  const firstComplete = rounds.find(r =>
+    r.entries.length === 10 &&
+    new Set(r.entries.map(e => e.placement)).size === 10 &&
+    r.entries.every(e => e.spot >= 1 && e.spot <= 10) &&
+    new Set(r.entries.map(e => e.spot)).size === 10
+  );
+  if (firstComplete) {
+    for (const entry of firstComplete.entries) initialSpots[entry.spot] = entry.name;
+  }
+
+  // Never return invented winners or silent null spots: either the original
+  // number is explicit or the name uniquely identifies an assigned spot.
+  for (const round of rounds) {
+    const seenPlacements = new Set();
+    for (const entry of round.entries) {
+      if (seenPlacements.has(entry.placement)) {
+        throw new Error(`Duplicate placement in round ${round.round}.`);
       }
+      seenPlacements.add(entry.placement);
+      if (entry.spot === null) {
+        const candidates = Object.entries(initialSpots)
+          .filter(([, name]) => name === entry.name)
+          .map(([spot]) => Number(spot));
+        if (candidates.length !== 1) {
+          throw new Error(`Cannot determine assigned number for "${entry.name}" in round ${round.round}.`);
+        }
+        entry.spot = candidates[0];
+        entry.originalNumber = candidates[0];
+      }
+      if (!initialSpots[entry.spot]) initialSpots[entry.spot] = entry.name;
     }
   }
 
-  return {
-    rounds,
-    initialSpots
-  };
+  // A full game has ten entries per round. Incomplete parsing would
+  // otherwise create convincing-looking but incorrect jackpot totals.
+  for (const round of rounds) {
+    if (round.entries.length !== 10 || new Set(round.entries.map(e => e.spot)).size !== 10) {
+      throw new Error(`Round ${round.round} did not contain 10 distinct assigned numbers. Results were not calculated.`);
+    }
+  }
+  if (Object.keys(initialSpots).length !== 10) {
+    throw new Error("Could not identify all 10 assigned numbers. Results were not calculated.");
+  }
+
+  rounds.sort((a, b) => a.round - b.round);
+  return { rounds, initialSpots };
 }
 
 // Main DUST Jackpot endpoint
