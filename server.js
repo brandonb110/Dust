@@ -9,10 +9,9 @@ app.use(express.static("public"));
 function parseResultLine(line) {
   const cleaned = line.replace(/\s+/g, " ").trim();
 
-  // Placement followed by the original assigned spot, with or without
-  // a period after the spot: "1. 5. Player" or "1. 5 Player".
-  // Require a player name so a bare number is never mistaken for a result.
-  const match = cleaned.match(/^(\d{1,2})\.\s+(\d{1,2})(?:\.\s*|\s+)(.+)$/);
+  // The original spot can be written as "7.", "7 ", or directly
+  // beside an emoji ("7🦎"). Keep placement separate from spot.
+  const match = cleaned.match(/^(\d{1,2})\.\s*(\d{1,2})(?:\.\s*|\s+|(?=[^\x00-\x7F]))(.+)$/u);
   if (match) {
     const placement = Number(match[1]);
     const spot = Number(match[2]);
@@ -22,9 +21,7 @@ function parseResultLine(line) {
     }
   }
 
-  // Retain support for lists without an explicit original spot. A spot
-  // is resolved later from a known unique name, otherwise rejected.
-  const fallback = cleaned.match(/^(\d{1,2})\.\s+(.+)$/);
+  const fallback = cleaned.match(/^(\d{1,2})\.\s*(.+)$/);
   if (fallback) {
     const placement = Number(fallback[1]);
     if (placement >= 1 && placement <= 10) {
@@ -104,6 +101,16 @@ function parseRounds(bodyText) {
         throw new Error(`Duplicate placement in round ${round.round}.`);
       }
       seenPlacements.add(entry.placement);
+      if (entry.spot === null) {
+        // Some RANDOM.ORG pages present "7 🦎" as a name-like field.
+        // Recover the original spot before trying name-based lookup.
+        const embeddedSpot = entry.name.match(/^(10|[1-9])(?:\.\s*|\s+|(?=[^\x00-\x7F]))(.+)$/u);
+        if (embeddedSpot && embeddedSpot[2].trim()) {
+          entry.spot = Number(embeddedSpot[1]);
+          entry.originalNumber = entry.spot;
+          entry.name = embeddedSpot[2].trim();
+        }
+      }
       if (entry.spot === null) {
         const candidates = Object.entries(initialSpots)
           .filter(([, name]) => name === entry.name)
