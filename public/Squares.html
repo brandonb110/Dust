@@ -65,20 +65,61 @@ const $=id=>document.getElementById(id), c=$('board'), ctx=c.getContext('2d');
 const nums=v=>v.trim().split(/[\s,]+/).filter(Boolean);
 const getNames=v=>v.split(/\n/).map(x=>x.trim()).filter(Boolean).map(x=>x.replace(/\*/g,'').replace(/^\s*\d+[.)-]?\s*/,'').trim());
 
-function fit(t,w,s=31,m=18){
+// Measure and draw emoji separately from text so mixed labels stay centered.
+const graphemes = typeof Intl.Segmenter === 'function'
+  ? s=>Array.from(new Intl.Segmenter(undefined,{granularity:'grapheme'}).segment(s), x=>x.segment)
+  : s=>Array.from(s);
+const emojiRE = /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20E3/u;
+function parts(s){
+  const out=[];
+  for(const g of graphemes(s)){
+    const emoji=emojiRE.test(g);
+    if(out.length && out[out.length-1].emoji===emoji) out[out.length-1].text+=g;
+    else out.push({text:g,emoji});
+  }
+  return out;
+}
+function partFont(z,emoji){
+  return emoji ? `${z}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`
+               : `700 ${z}px Georgia,serif`;
+}
+function measureLabel(s,z){
+  return parts(s).reduce((w,p)=>{ctx.font=partFont(z,p.emoji);return w+ctx.measureText(p.text).width},0);
+}
+function fit(t,w,s=31,m=14){
   let z=s;
-  while(z>m){ctx.font=`700 ${z}px Georgia,serif`;if(ctx.measureText(t).width<=w)break;z--}
+  while(z>m && measureLabel(t,z)>w)z--;
   return z;
 }
-function wrap(t,w){
-  const words=t.split(/\s+/), lines=[]; let line='';
+function wrap(t,w,z){
+  const words=t.split(/\s+/), lines=[];let line='';
   for(const word of words){
     const test=line?line+' '+word:word;
-    if(!line||ctx.measureText(test).width<=w) line=test;
+    if(!line||measureLabel(test,z)<=w)line=test;
     else{lines.push(line);line=word}
   }
   if(line)lines.push(line);
   return lines.length<=2?lines:[lines.slice(0,-1).join(' '),lines[lines.length-1]];
+}
+function centeredLabel(t,cx,cy,z,maxWidth){
+  const runs=parts(t), widths=runs.map(p=>{
+    ctx.font=partFont(z,p.emoji);
+    return ctx.measureText(p.text).width;
+  });
+  const total=widths.reduce((a,b)=>a+b,0);
+  // Scale the whole line if it is too wide; never resize a board box.
+  const scale=Math.min(1,maxWidth/Math.max(total,1));
+  ctx.save();
+  ctx.translate(cx,cy);
+  ctx.scale(scale,scale);
+  ctx.textAlign='left';
+  let at=-total/2;
+  runs.forEach((p,i)=>{
+    ctx.font=partFont(z,p.emoji);
+    ctx.fillText(p.text,at,0);
+    at+=widths[i];
+  });
+  ctx.restore();
 }
 function draw(){
   const home=$('home').value.trim(), away=$('away').value.trim();
@@ -111,9 +152,9 @@ function draw(){
   names.forEach((name,i)=>{
     const col=i%5,row=Math.floor(i/5),cx=mx+bw*(col+.5),cy=my+bh*(row+.5);
     ctx.font='700 25px Georgia,serif';ctx.fillText(String(i+1),cx,cy-53);
-    const z=fit(name,bw-28);ctx.font=`700 ${z}px Georgia,serif`;
-    const lines=wrap(name,bw-28),lh=z*1.12;
-    lines.forEach((t,j)=>ctx.fillText(t,cx,cy+6+(j-(lines.length-1)/2)*lh));
+    const z=fit(name,bw-28);
+    const lines=wrap(name,bw-28,z),lh=z*1.12;
+    lines.forEach((t,j)=>centeredLabel(t,cx,cy+6+(j-(lines.length-1)/2)*lh,z,bw-28));
   });
 
   $('preview').style.display='block';$('save').disabled=false;
