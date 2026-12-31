@@ -11,7 +11,7 @@ function parseResultLine(line) {
 
   // The original spot can be written as "7.", "7 ", or directly
   // beside an emoji ("7🦎"). Keep placement separate from spot.
-  const match = cleaned.match(/^(\d{1,2})\.\s*(\d{1,2})(?:\.\s*|\s+|(?=[^\x00-\x7F]))(.+)$/u);
+  const match = cleaned.match(/^(\d{1,2})\.\s*(\d{1,2})(?:[.,]\s*|\s+|(?=[^\x00-\x7F]))(.+)$/u);
   if (match) {
     const placement = Number(match[1]);
     const spot = Number(match[2]);
